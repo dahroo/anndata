@@ -112,6 +112,12 @@ def write_h5ad(  # noqa: PLR0912
                     _write_raw(
                         f,
                         adata.raw,
+                        is_backed=(
+                            adata.isbacked
+                            and adata.filename is not None
+                            and adata.filename.resolve() == filepath.resolve()
+                            and not adata.is_view
+                        ),
                         as_dense=as_dense,
                         dataset_kwargs=dataset_kwargs,
                         compat=compat,
@@ -163,6 +169,7 @@ def _write_raw(
     f: h5py.Group,
     raw: Raw,
     *,
+    is_backed: bool,
     as_dense: Container[str],
     dataset_kwargs: Mapping[str, Any],
     compat: WriteFeatures,
@@ -172,6 +179,16 @@ def _write_raw(
     ):
         g = f.require_group("raw")
         write_sparse_as_dense(g, "X", raw.X, dataset_kwargs=dataset_kwargs)
+        write_elem(g, "var", raw.var, dataset_kwargs=dataset_kwargs, compat=compat)
+        write_elem(
+            g, "varm", dict(raw.varm), dataset_kwargs=dataset_kwargs, compat=compat
+        )
+    elif is_backed and raw._X is None and "raw/X" in f:
+        # `raw/X` is already up to date on disk; calling `write_elem(f, "raw", raw)`
+        # would delete `f["raw"]` before reading `raw.X`.
+        g = f.require_group("raw")
+        g.attrs.setdefault("encoding-type", "raw")
+        g.attrs.setdefault("encoding-version", "0.1.0")
         write_elem(g, "var", raw.var, dataset_kwargs=dataset_kwargs, compat=compat)
         write_elem(
             g, "varm", dict(raw.varm), dataset_kwargs=dataset_kwargs, compat=compat

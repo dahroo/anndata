@@ -228,6 +228,63 @@ def test_backed_raw(tmp_path: Path):
     [
         pytest.param(asarray, id="dense_array"),
         pytest.param(sparse.csr_matrix, id="csr_matrix"),
+        pytest.param(sparse.csc_matrix, id="csc_matrix"),
+        pytest.param(sparse.csr_array, id="csr_array"),
+    ],
+)
+def test_backed_raw_write_inplace(
+    tmp_path: Path,
+    array_type: Callable[[np.ndarray], np.ndarray | sparse.spmatrix | sparse.sparray],
+) -> None:
+    """Writing a backed `r+` AnnData with `.raw` back to the same file preserves `raw` (#446)."""
+    backed_pth = tmp_path / "backed.h5ad"
+    mem_adata = gen_adata((10, 8), X_type=array_type, **GEN_ADATA_NO_XARRAY_ARGS)
+    mem_adata.raw = mem_adata
+    mem_adata.write_h5ad(backed_pth)
+
+    backed_adata = ad.read_h5ad(backed_pth, backed="r+")
+    backed_adata.obs["extra"] = np.arange(10)
+    backed_adata.write_h5ad(backed_pth)
+    # Writing a second time must also keep `raw` intact.
+    backed_adata.write_h5ad()
+    backed_adata.file.close()
+
+    reloaded = ad.read_h5ad(backed_pth)
+    expected = mem_adata.copy()
+    expected.obs["extra"] = np.arange(10)
+    assert_equal(reloaded, expected)
+    assert reloaded.raw is not None
+    assert expected.raw is not None
+    assert_equal(reloaded.raw.to_adata(), expected.raw.to_adata())
+
+    # Writing to a different file must also preserve `raw`.
+    other_pth = tmp_path / "other.h5ad"
+    backed_adata = ad.read_h5ad(backed_pth, backed="r+")
+    backed_adata.write_h5ad(other_pth)
+    backed_adata.file.close()
+
+    reloaded_other = ad.read_h5ad(other_pth)
+    assert reloaded_other.raw is not None
+    assert_equal(reloaded_other.raw.to_adata(), expected.raw.to_adata())
+
+    # `as_dense="raw.X"` in-place must also succeed for sparse raw matrices.
+    if isinstance(
+        expected.raw.X, sparse.csr_matrix | sparse.csc_matrix | sparse.csr_array
+    ):
+        backed_adata = ad.read_h5ad(backed_pth, backed="r+")
+        backed_adata.write_h5ad(backed_pth, as_dense="raw.X")
+        backed_adata.file.close()
+        reloaded_dense = ad.read_h5ad(backed_pth)
+        assert reloaded_dense.raw is not None
+        assert isinstance(reloaded_dense.raw.X, np.ndarray)
+        assert_equal(reloaded_dense.raw.X, expected.raw.X.toarray())
+
+
+@pytest.mark.parametrize(
+    "array_type",
+    [
+        pytest.param(asarray, id="dense_array"),
+        pytest.param(sparse.csr_matrix, id="csr_matrix"),
         pytest.param(sparse.csr_array, id="csr_array"),
     ],
 )
