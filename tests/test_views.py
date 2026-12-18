@@ -520,7 +520,9 @@ def test_set_subset_varm(adata, subset_func):
     assert init_hash == joblib.hash(adata)
 
 
-@pytest.mark.parametrize("attr", ["obsm", "varm", "obsp", "varp", "layers"])
+@pytest.mark.parametrize(
+    "attr", ["obsm", "varm", "obsp", "varp", "layers", "uns", "obs", "var"]
+)
 def test_view_failed_delitem(attr):
     adata = gen_adata((10, 10), **GEN_ADATA_DASK_ARGS)
     view = adata[5:7, :][:, :5]
@@ -535,12 +537,17 @@ def test_view_failed_delitem(attr):
     assert view_hash == joblib.hash(view)
 
 
-@pytest.mark.parametrize("attr", ["obsm", "varm", "obsp", "varp", "layers"])
+@pytest.mark.parametrize(
+    "attr", ["obsm", "varm", "obsp", "varp", "layers", "uns", "obs", "var"]
+)
 def test_view_delitem(attr):
     adata = gen_adata((10, 10), **GEN_ADATA_DASK_ARGS)
-    getattr(adata, attr)["to_delete"] = np.ones((10, 10))
-    # Shouldn’t be a subclass, should be an ndarray
-    assert type(getattr(adata, attr)["to_delete"]) is np.ndarray
+    if attr in {"obs", "var"}:
+        getattr(adata, attr)["to_delete"] = np.ones(10)
+    else:
+        getattr(adata, attr)["to_delete"] = np.ones((10, 10))
+        # Shouldn’t be a subclass, should be an ndarray
+        assert type(getattr(adata, attr)["to_delete"]) is np.ndarray
     view = adata[5:7, :][:, :5]
     adata_hash = joblib.hash(adata)
     view_hash = joblib.hash(view)

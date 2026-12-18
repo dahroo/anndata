@@ -33,7 +33,7 @@ from .access import ElementRef
 from .xarray import Dataset2D
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Hashable, Iterable
+    from collections.abc import Callable, Container, Hashable, Iterable
     from typing import ClassVar
 
     from numpy.typing import ArrayLike, NDArray
@@ -278,12 +278,39 @@ class CupyArrayView(_ViewMixin, CupyArray):  # ty: ignore[lost-keyword-for-regul
         return cp.array(self).copy(order)
 
 
+def _del_view_item(
+    view: Container[object],
+    view_args: ElementRef,
+    key: object,
+) -> None:
+    attrname = view_args.attrname.removeprefix("_")
+    if key not in view:
+        msg = f"{key!r} not found in view of {attrname}"
+        raise KeyError(msg)
+    msg = (
+        f"Removing element `.{attrname}[{key!r}]` of view, initializing view as actual."
+    )
+    warn(msg, ImplicitModificationWarning)
+    with view_update(*view_args) as container:
+        del container[key]
+
+
 class DictView(_ViewMixin, dict):
-    pass
+    def __delitem__(self, key: object) -> None:
+        if self._view_args is None:
+            super().__delitem__(key)
+        else:
+            _del_view_item(self, self._view_args, key)
 
 
 class DataFrameView(_ViewMixin, pd.DataFrame):
     _metadata: ClassVar = ["_view_args"]
+
+    def __delitem__(self, key: Hashable, /) -> None:  # ty: ignore[override-of-final-method]  # pandas-stubs marks NDFrame.__delitem__ final
+        if self._view_args is None:
+            super().__delitem__(key)
+        else:
+            _del_view_item(self, self._view_args, key)
 
     def drop(self, *args, inplace: bool = False, **kw):
         """Drop labels, as :meth:`pandas.DataFrame.drop` does.
