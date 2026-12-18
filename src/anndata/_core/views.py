@@ -366,20 +366,32 @@ def _as_view_dispatch(obj: object, view_args: ViewArgs, /) -> object:
         raise NotImplementedError(msg)
 
 
+def _remove_unused_categories_at(df: pd.DataFrame, col_idx: int) -> None:
+    """Remove unused categories of the categorical column at positional index `col_idx`."""
+    col = df.iloc[:, col_idx]
+    if not isinstance(col.dtype, pd.CategoricalDtype):
+        return
+    # use the array directly: `.cat.codes` would build a new Series, which costs as much as the check
+    cat: pd.Categorical = col.array
+    # shift by 1 to count missing values (code -1) separately
+    counts = np.bincount(cat.codes + 1, minlength=len(cat.categories) + 1)
+    if counts[1:].all():
+        return
+    with pandas_no_chained_assignment_warning():
+        df.isetitem(col_idx, cat.remove_unused_categories())
+
+
 def remove_unused_categories(df: pd.DataFrame, col: Hashable) -> None:
     """Remove unused categories of a categorical column in place.
 
     Checking usage with :func:`numpy.bincount` first is much faster than always calling
     :meth:`pandas.Series.cat.remove_unused_categories`, which sorts all codes.
     """
-    # use the array directly: `.cat.codes` would build a new Series, which costs as much as the check
-    cat: pd.Categorical = df[col].array
-    # shift by 1 to count missing values (code -1) separately
-    counts = np.bincount(cat.codes + 1, minlength=len(cat.categories) + 1)
-    if counts[1:].all():
-        return
-    with pandas_no_chained_assignment_warning():
-        df[col] = df[col].cat.remove_unused_categories()
+    indices = df.columns.get_indexer_for(pd.Index([col]))
+    if len(indices) == 0 or (indices == -1).any():
+        raise KeyError(col)
+    for col_idx in indices:
+        _remove_unused_categories_at(df, int(col_idx))
 
 
 @_as_view_dispatch.register
@@ -393,11 +405,8 @@ def as_view_df(
     if remove_unused_categories is None:
         remove_unused_categories = settings.remove_unused_categories
     if remove_unused_categories:
-        from .views import remove_unused_categories as ruc  # shadowed above
-
-        for col in df.columns:
-            if isinstance(df[col].dtype, pd.CategoricalDtype):
-                ruc(df, col)
+        for col_idx in range(df.shape[1]):
+            _remove_unused_categories_at(df, col_idx)
     return DataFrameView(df, view_args=view_args)  # ty: ignore[no-matching-overload]  # pandas-stubs type `DataFrame.__new__`, which doesn’t know subclasses’ `__init__` parameters
 
 

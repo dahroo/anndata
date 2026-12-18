@@ -73,9 +73,9 @@ from .sparse_dataset import BaseCompressedSparseDataset
 from .storage import _non_2d_message, coerce_array
 from .views import (
     DictView,
+    _remove_unused_categories_at,
     _resolve_idxs,
     as_view,
-    remove_unused_categories,
 )
 from .xarray import Dataset2D
 
@@ -1219,11 +1219,13 @@ class AnnData:  # noqa: PLW1641
     def _remove_unused_categories(
         df_full: pd.DataFrame, df_sub: pd.DataFrame, uns: dict[str, Any]
     ) -> None:
-        for k in df_full:
-            if not isinstance(df_full[k].dtype, pd.CategoricalDtype):
+        for col_idx, k in enumerate(df_full.columns):
+            if not isinstance(
+                (col_full := df_full.iloc[:, col_idx]).dtype, pd.CategoricalDtype
+            ):
                 continue
-            all_categories = df_full[k].cat.categories
-            remove_unused_categories(df_sub, k)
+            all_categories = col_full.cat.categories
+            _remove_unused_categories_at(df_sub, col_idx)
             # also correct the colors...
             color_key = f"{k}_colors"
             if color_key not in uns:
@@ -1236,7 +1238,9 @@ class AnnData:  # noqa: PLW1641
                 # Reset colors
                 del uns[color_key]
             else:
-                idx = np.where(np.isin(all_categories, df_sub[k].cat.categories))[0]
+                idx = np.where(
+                    np.isin(all_categories, df_sub.iloc[:, col_idx].cat.categories)
+                )[0]
                 uns[color_key] = np.array(color_vec)[(idx,)]
 
     @_remove_unused_categories.register(Dataset2D)

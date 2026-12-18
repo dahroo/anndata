@@ -200,3 +200,86 @@ def test_arrow_int_index(restrict_index_types):
     with pytest.warns(ImplicitModificationWarning, match=r"Transforming to str index."):
         adata = ad.AnnData(np.random.rand(4, 10), obs=df)
     assert pd.api.types.is_string_dtype(adata.obs_names)
+
+
+def test_duplicate_columns_subset_and_copy() -> None:
+    """Regression test for https://github.com/scverse/anndata/issues/1330."""
+    # 1. Duplicate non-categorical columns in obs, var, obsm["df"]
+    obs_dup = pd.DataFrame(
+        [[1, 2], [3, 4], [5, 6]], columns=["c", "c"], index=["a", "b", "c"]
+    )
+    var_dup = pd.DataFrame([[1, 2], [3, 4]], columns=["v", "v"], index=["g1", "g2"])
+    adata = ad.AnnData(
+        X=np.ones((3, 2)),
+        obs=obs_dup.copy(),
+        var=var_dup.copy(),
+        obsm={"df": obs_dup.copy()},
+    )
+    sub = adata[:2, adata.var_names]
+    assert sub.is_view
+    assert isinstance(sub.obs, pd.DataFrame)
+    assert isinstance(sub.var, pd.DataFrame)
+    assert isinstance(sub.obsm["df"], pd.DataFrame)
+    pd.testing.assert_frame_equal(sub.obs, obs_dup.iloc[:2])
+    pd.testing.assert_frame_equal(sub.var, var_dup)
+    pd.testing.assert_frame_equal(sub.obsm["df"], obs_dup.iloc[:2])
+    copied = sub.copy()
+    assert isinstance(copied.obs, pd.DataFrame)
+    assert isinstance(copied.var, pd.DataFrame)
+    pd.testing.assert_frame_equal(copied.obs, obs_dup.iloc[:2])
+    pd.testing.assert_frame_equal(copied.var, var_dup)
+
+    # 2. Duplicate categorical columns with independent categories + unused categories
+    obs_cats = pd.DataFrame(index=pd.Index(["a", "b", "c"]))
+    obs_cats.insert(
+        0,
+        "c",
+        pd.Series(pd.Categorical(["x", "x", "y"]), index=obs_cats.index),
+        allow_duplicates=True,
+    )
+    obs_cats.insert(
+        1,
+        "c",
+        pd.Series(pd.Categorical(["p", "q", "q"]), index=obs_cats.index),
+        allow_duplicates=True,
+    )
+    # Also mix a categorical and non-categorical column under a shared column name "m"
+    obs_cats.insert(
+        2,
+        "m",
+        pd.Series(pd.Categorical(["u", "u", "v"]), index=obs_cats.index),
+        allow_duplicates=True,
+    )
+    obs_cats.insert(3, "m", [10, 20, 30], allow_duplicates=True)
+
+    adata_cats = ad.AnnData(
+        X=np.ones((3, 2)),
+        obs=obs_cats.copy(),
+        obsm={"df": obs_cats.copy()},
+        uns={"m_colors": ["#111111", "#222222"]},
+    )
+    sub_cats = adata_cats[:2]
+    assert isinstance(sub_cats.obs, pd.DataFrame)
+    assert sub_cats.obs.iloc[:, 0].cat.categories.tolist() == ["x"]
+    assert sub_cats.obs.iloc[:, 1].cat.categories.tolist() == ["p", "q"]
+    assert sub_cats.obs.iloc[:, 2].cat.categories.tolist() == ["u"]
+    assert sub_cats.obs.iloc[:, 3].tolist() == [10, 20]
+    assert list(sub_cats.uns["m_colors"]) == ["#111111"]
+    assert isinstance(sub_cats.obsm["df"], pd.DataFrame)
+    assert sub_cats.obsm["df"].iloc[:, 0].cat.categories.tolist() == ["x"]
+    assert sub_cats.obsm["df"].iloc[:, 1].cat.categories.tolist() == ["p", "q"]
+    assert sub_cats.obsm["df"].iloc[:, 2].cat.categories.tolist() == ["u"]
+    assert sub_cats.obsm["df"].iloc[:, 3].tolist() == [10, 20]
+    # Parent must retain original unused categories
+    assert isinstance(adata_cats.obs, pd.DataFrame)
+    assert adata_cats.obs.iloc[:, 0].cat.categories.tolist() == ["x", "y"]
+
+    # Direct remove_unused_categories helper also handles duplicate & missing columns
+    from anndata._core.views import remove_unused_categories
+
+    df_direct = obs_cats.iloc[:2].copy()
+    remove_unused_categories(df_direct, "c")
+    assert df_direct.iloc[:, 0].cat.categories.tolist() == ["x"]
+    assert df_direct.iloc[:, 1].cat.categories.tolist() == ["p", "q"]
+    with pytest.raises(KeyError, match=r"missing"):
+        remove_unused_categories(df_direct, "missing")
