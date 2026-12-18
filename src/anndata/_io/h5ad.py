@@ -124,7 +124,12 @@ def write_h5ad(  # noqa: PLR0912
                     _write_x(
                         f,
                         adata,  # accessing adata.X reopens adata.file if it’s backed
-                        is_backed=adata.isbacked and adata.filename == filepath,
+                        is_backed=(
+                            adata.isbacked
+                            and adata.filename is not None
+                            and adata.filename.resolve() == filepath.resolve()
+                            and not adata.is_view
+                        ),
                         as_dense=as_dense,
                         dataset_kwargs=dataset_kwargs,
                         compat=compat,

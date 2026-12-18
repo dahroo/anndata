@@ -274,6 +274,44 @@ def test_backed_raw_subset(
     [
         pytest.param(asarray, id="dense_array"),
         pytest.param(sparse.csr_matrix, id="csr_matrix"),
+        pytest.param(sparse.csc_matrix, id="csc_matrix"),
+        pytest.param(sparse.csr_array, id="csr_array"),
+    ],
+)
+@pytest.mark.parametrize(
+    "index",
+    [
+        pytest.param(slice(3, None), id="obs_slice"),
+        pytest.param((slice(3, None), slice(1, 5)), id="obs_var_slice"),
+        pytest.param(slice(None), id="full_slice"),
+    ],
+)
+def test_backed_view_write_inplace(
+    tmp_path: Path,
+    array_type: Callable[[np.ndarray], np.ndarray | sparse.spmatrix | sparse.sparray],
+    index: slice | tuple[slice, slice],
+) -> None:
+    """Writing a backed `r+` view back to the same file writes sliced `X` instead of skipping it (#718)."""
+    backed_pth = tmp_path / "backed.h5ad"
+    mem_adata = gen_adata((10, 8), X_type=array_type, **GEN_ADATA_NO_XARRAY_ARGS)
+    mem_adata.write_h5ad(backed_pth)
+
+    backed_adata = ad.read_h5ad(backed_pth, backed="r+")
+    view = backed_adata[index]
+    assert view.is_view
+    assert view.isbacked
+    view.write_h5ad()
+    backed_adata.file.close()
+
+    reloaded = ad.read_h5ad(backed_pth)
+    assert_equal(reloaded, mem_adata[index].copy())
+
+
+@pytest.mark.parametrize(
+    "array_type",
+    [
+        pytest.param(asarray, id="dense_array"),
+        pytest.param(sparse.csr_matrix, id="csr_matrix"),
         pytest.param(as_dense_dask_array, id="dask_array"),
     ],
 )
