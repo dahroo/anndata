@@ -771,6 +771,120 @@ def test_viewness_propagation_nan():
     assert isinstance(np.nanmax(adata.X), np.generic)
 
 
+@pytest.mark.parametrize(
+    ("func", "expected_type"),
+    [
+        pytest.param(partial(np.nanmedian, axis=1), np.ndarray, id="nanmedian-axis1"),
+        pytest.param(np.nanmedian, np.generic, id="nanmedian-all"),
+        pytest.param(
+            partial(np.nanpercentile, q=50, axis=1),
+            np.ndarray,
+            id="nanpercentile-axis1",
+        ),
+        pytest.param(
+            partial(np.nanquantile, q=0.5, axis=1), np.ndarray, id="nanquantile-axis1"
+        ),
+        pytest.param(partial(np.nanmean, axis=1), np.ndarray, id="nanmean-axis1"),
+        pytest.param(partial(np.nanmin, axis=1), np.ndarray, id="nanmin-axis1"),
+        pytest.param(partial(np.nanargmax, axis=1), np.ndarray, id="nanargmax-axis1"),
+        pytest.param(np.zeros_like, np.ndarray, id="zeros_like"),
+    ],
+)
+@pytest.mark.parametrize("dtype", [np.int64, np.float64], ids=["int", "float"])
+def test_viewness_numpy_functions(
+    func: Callable[[np.ndarray], np.ndarray | np.generic],
+    expected_type: type[np.ndarray | np.generic],
+    dtype: type[np.number],
+) -> None:
+    """Regression test for https://github.com/scverse/anndata/issues/2149."""
+    raw = np.array(
+        [[4, 1, 3, 2], [9, 5, 8, 6], [0, 7, 2, 1], [1, 2, 3, 4]], dtype=dtype
+    )
+    if np.issubdtype(dtype, np.floating):
+        raw[0, 2] = np.nan
+    adata = ad.AnnData(
+        X=raw.copy(),
+        obs=pd.DataFrame(dict(b=[1, 2, 3, 4]), index=list("abcd")),
+    )
+
+    # Slice view: should neither warn, actualize, nor mutate X in place (e.g. via nanmedian sort)
+    slice_view = adata[:3]
+    slice_x = slice_view.X
+    assert isinstance(slice_x, ArrayView)
+    res_slice = func(slice_x)
+    assert slice_view.is_view
+    assert type(res_slice) is expected_type or (
+        issubclass(expected_type, np.generic) and isinstance(res_slice, np.generic)
+    )
+    np.testing.assert_array_equal(slice_x, raw[:3])
+    np.testing.assert_allclose(res_slice, func(raw[:3]))  # ty: ignore[no-matching-overload]
+
+    # Fancy-indexed view further indexed into a 3D array (issue #2149 MRE)
+    fancy_view = adata[[3, 2, 1]]
+    fancy_x = fancy_view.X
+    assert isinstance(fancy_x, ArrayView)
+    indices = np.array([[0, 1], [1, 2]])
+    X2 = fancy_x[indices]
+    assert isinstance(X2, np.ndarray)
+    res_fancy = func(X2)
+    assert fancy_view.is_view
+    assert type(res_fancy) is expected_type or (
+        issubclass(expected_type, np.generic) and isinstance(res_fancy, np.generic)
+    )
+    np.testing.assert_allclose(res_fancy, func(raw[[3, 2, 1]][indices]))  # ty: ignore[no-matching-overload]
+
+
+def test_arrayview_non_sharing_derivatives_clear_view_args() -> None:
+    """Copies and non-memory-sharing ArrayView derivatives should not reference the parent."""
+    raw = np.arange(16, dtype=float).reshape((4, 4))
+    raw[0, 1] = np.nan
+    adata = ad.AnnData(X=raw.copy())
+    assert isinstance(adata.X, np.ndarray)
+
+    slice_view = adata[:3]
+    slice_x = slice_view.X
+    assert isinstance(slice_x, ArrayView)
+
+    fancy_idx_arr = slice_x[np.array([[0, 1], [1, 2]])]
+    assert isinstance(fancy_idx_arr, ArrayView)
+    assert fancy_idx_arr._view_args is None
+    masked_copy = np.array(
+        np.ma.masked_array(fancy_idx_arr, np.isnan(fancy_idx_arr)),
+        copy=True,
+        subok=True,
+    )
+    assert isinstance(masked_copy._data, ArrayView)
+    assert masked_copy._data._view_args is None
+    med = np.ma.median(
+        np.ma.masked_array(fancy_idx_arr, np.isnan(fancy_idx_arr)), axis=1
+    )
+    np.testing.assert_allclose(
+        med, np.nanmedian(raw[[0, 1, 1, 2]].reshape(2, 2, 4), axis=1)
+    )
+    fancy_idx_arr[0, 0, 0] = -1.0
+    assert slice_view.is_view
+    np.testing.assert_array_equal(slice_x, raw[:3])
+
+    # Also test other non-sharing ndarray methods (e.g. flatten, astype, argmax)
+    flattened = slice_x.flatten()
+    assert isinstance(flattened, ArrayView)
+    assert flattened._view_args is None
+    casted = slice_x.astype(np.float32)
+    assert isinstance(casted, ArrayView)
+    assert casted._view_args is None
+    argmaxed = slice_x.argmax(axis=1)
+    assert isinstance(argmaxed, ArrayView)
+    assert argmaxed._view_args is None
+
+    # Direct view modification still triggers copy-on-modify
+    with pytest.warns(
+        ImplicitModificationWarning, match=r"initializing view as actual"
+    ):
+        slice_x[0, 0] = -99.0
+    assert not slice_view.is_view
+    assert adata.X[0, 0] == 0.0
+
+
 def test_viewness_propagation_allclose(adata):
     """Regression test for https://github.com/scverse/anndata/issues/191"""
     adata.varm["o"][4:10] = np.tile(np.nan, (10 - 4, adata.varm["o"].shape[1]))

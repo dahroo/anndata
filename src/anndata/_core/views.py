@@ -33,7 +33,7 @@ from .access import ElementRef
 from .xarray import Dataset2D
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Hashable, Iterable
+    from collections.abc import Callable, Hashable, Iterable, Mapping
     from typing import ClassVar
 
     from numpy.typing import ArrayLike, NDArray
@@ -139,9 +139,37 @@ class ArrayView(_SetItemMixin, np.ndarray):
         arr._view_args = view_args
         return arr
 
-    def __array_finalize__(self, obj: np.ndarray | None):
-        if obj is not None:
-            self._view_args = getattr(obj, "_view_args", None)
+    def __array_finalize__(self, obj: np.ndarray | None) -> None:
+        self._view_args = (
+            getattr(obj, "_view_args", None)
+            if obj is not None and np.shares_memory(self, obj)
+            else None
+        )
+
+    def __array_function__(
+        self: ArrayView,
+        func: Callable[..., object],
+        types: Iterable[type[object]],
+        args: Iterable[object],
+        kwargs: Mapping[str, object],
+    ) -> object:
+        """Makes numpy functions convert all instances of views to plain arrays."""
+        if not all(issubclass(t, np.ndarray) for t in types):
+            return NotImplemented
+
+        def convert(x: object) -> object:
+            if isinstance(x, ArrayView):
+                return x.view(np.ndarray)
+            if isinstance(x, list):
+                return [convert(i) for i in x]
+            if isinstance(x, tuple):
+                return tuple(convert(i) for i in x)
+            return x
+
+        new_args = tuple(convert(a) for a in args)
+        new_kwargs = {k: convert(v) for k, v in kwargs.items()}
+        new_types = tuple(np.ndarray if issubclass(t, ArrayView) else t for t in types)
+        return super().__array_function__(func, new_types, new_args, new_kwargs)
 
     def __array_ufunc__(
         self: ArrayView,
