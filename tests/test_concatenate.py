@@ -1792,6 +1792,49 @@ def test_concat_duplicated_columns(join_type):
         concat([a, b], join=join_type)
 
 
+@pytest.mark.parametrize("axis", [0, 1])
+def test_concat_duplicated_alt_indices_error(
+    join_type: Literal["inner", "outer"], axis: Literal[0, 1]
+) -> None:
+    """Duplicate `var_names` (axis=0) or `obs_names` (axis=1) report the offending input and names (#501)."""
+    alt_name = "var" if axis == 0 else "obs"
+    warn_msg = rf"{'Variable' if axis == 0 else 'Observation'} names are not unique"
+    if axis == 0:
+        with pytest.warns(UserWarning, match=warn_msg):
+            a = AnnData(
+                np.zeros((2, 3)),
+                obs=pd.DataFrame(index=["c1", "c2"]),
+                var=pd.DataFrame(index=["g1", "g2", "g2"]),
+            )
+        b = AnnData(
+            np.zeros((2, 3)),
+            obs=pd.DataFrame(index=["c3", "c4"]),
+            var=pd.DataFrame(index=["g1", "g2", "g3"]),
+        )
+    else:
+        with pytest.warns(UserWarning, match=warn_msg):
+            a = AnnData(
+                np.zeros((3, 2)),
+                obs=pd.DataFrame(index=["g1", "g2", "g2"]),
+                var=pd.DataFrame(index=["c1", "c2"]),
+            )
+        b = AnnData(
+            np.zeros((3, 2)),
+            obs=pd.DataFrame(index=["g1", "g2", "g3"]),
+            var=pd.DataFrame(index=["c3", "c4"]),
+        )
+
+    match = rf"{alt_name}_names.*'first'.*'g2'.*{alt_name}_names_make_unique"
+    with pytest.raises(pd.errors.InvalidIndexError, match=match):
+        concat({"first": a, "second": b}, axis=axis, join=join_type)
+
+    with pytest.raises(
+        pd.errors.InvalidIndexError,
+        match=rf"{alt_name}_names.*'0'.*'g2'",
+    ):
+        concat([a, b], axis=axis, join=join_type)
+
+
 @pytest.mark.gpu
 @pytest.mark.array_api
 def test_error_on_mixed_device():

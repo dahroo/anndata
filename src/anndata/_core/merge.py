@@ -368,6 +368,31 @@ def check_combinable_cols(cols: list[pd.Index], join: Join_T):
         raise pd.errors.InvalidIndexError(msg)
 
 
+def _check_unique_alt_indices(
+    indices: Sequence[pd.Index],
+    keys: Collection[object],
+    *,
+    axis_name: Literal["obs", "var"],
+) -> None:
+    """Check that non-concatenation axis indices are unique before reindexing."""
+    dups = [
+        (
+            key.item() if isinstance(key, np.generic) else key,
+            list(dict.fromkeys(idx[idx.duplicated()].tolist())),
+        )
+        for key, idx in zip(keys, indices, strict=True)
+        if not idx.is_unique
+    ]
+    if dups:
+        details = "; ".join(f"{key!r}: {vals}" for key, vals in dups)
+        msg = (
+            f"Cannot concatenate objects with duplicate `{axis_name}_names` "
+            f"({details}). "
+            f"Call `.{axis_name}_names_make_unique()` on each input first."
+        )
+        raise pd.errors.InvalidIndexError(msg)
+
+
 # TODO: open PR or feature request to cupy
 def _cp_block_diag(mats, format=None, dtype=None):
     """
@@ -1760,9 +1785,9 @@ def concat(  # noqa: PLR0912, PLR0913, PLR0915
         )
     concat_indices = pd.Index(concat_indices)
 
-    alt_indices = merge_indices(
-        [axis_indices(a, axis=alt_axis) for a in adatas], join=join
-    )
+    alt_index_list = [axis_indices(a, axis=alt_axis) for a in adatas]
+    _check_unique_alt_indices(alt_index_list, keys, axis_name=alt_axis_name)
+    alt_indices = merge_indices(alt_index_list, join=join)
     reindexers = [
         gen_reindexer(alt_indices, axis_indices(a, axis=alt_axis)) for a in adatas
     ]
