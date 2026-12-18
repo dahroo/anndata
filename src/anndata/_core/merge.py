@@ -870,6 +870,29 @@ def np_bool_to_pd_bool_array(df: pd.DataFrame):
     return df
 
 
+def _concat_series(
+    arrays: Sequence[pd.Series],
+    reindexers: Iterable[Callable[[pd.Series], pd.Series]],
+    *,
+    axis: Literal[0, 1] = 0,
+    index: pd.Index | None = None,
+) -> pd.Series | pd.DataFrame:
+    if not all(isinstance(a, pd.Series) for a in arrays):
+        msg = "Cannot concatenate a Series with other array types."
+        raise NotImplementedError(msg)
+    reindexed = [f(x) for f, x in zip(reindexers, arrays, strict=True)]
+    if (
+        target_dtype := try_unifying_dtype(
+            [s.dtype for s in reindexed], has_missing=False
+        )
+    ) is not None:
+        reindexed = [s.astype(target_dtype) for s in reindexed]
+    series = pd.concat(reindexed, axis=axis, ignore_index=index is not None)
+    if index is not None:
+        series.index = index
+    return series
+
+
 def concat_arrays(  # noqa: PLR0911, PLR0912
     arrays, reindexers, axis=0, index=None, fill_value=None, *, force_lazy: bool = False
 ):
@@ -905,6 +928,8 @@ def concat_arrays(  # noqa: PLR0911, PLR0912
         )
         df.index = index
         return df
+    elif any(isinstance(a, pd.Series) for a in arrays):
+        return _concat_series(arrays, reindexers, axis=axis, index=index)
     elif any(isinstance(a, AwkArray) for a in arrays):
         from ..compat import awkward as ak
 

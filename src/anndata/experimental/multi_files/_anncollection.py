@@ -17,7 +17,7 @@ from ..._core.index import _normalize_index, _normalize_indices
 from ..._core.merge import concat_arrays, inner_concat_aligned_mapping
 from ..._core.sparse_dataset import BaseCompressedSparseDataset
 from ..._core.views import _resolve_idx
-from ...compat import known_dim, old_positionals
+from ...compat import PANDAS_3, known_dim, old_positionals
 from ...utils import set_module, warn
 
 if TYPE_CHECKING:
@@ -31,7 +31,7 @@ ATTRS = ["obs", "obsm", "layers"]
 
 
 def _merge(arrs):
-    rxers = [lambda x, fill_value, axis: x] * len(arrs)
+    rxers = [lambda x, fill_value=None, axis=None: x] * len(arrs)
     return concat_arrays(arrs, rxers)
 
 
@@ -226,12 +226,25 @@ class MapObsView:
 
         if len(arrs) > 1:
             _arr = _merge(arrs)
-            _arr = _arr if self.reverse is None else _arr[self.reverse]
+            if self.reverse is not None:
+                _arr = (
+                    _arr.iloc[self.reverse]
+                    if isinstance(_arr, pd.Series | pd.DataFrame)
+                    else _arr[self.reverse]
+                )
         else:
             _arr = arrs[0]
-            # what if it is a dataframe?
-            if self.dtypes is not None:
-                _arr = _arr.astype(self.dtypes[key], copy=False)
+
+        if (
+            self.dtypes is not None
+            and not isinstance(_arr, pd.DataFrame)
+            and _arr.dtype != self.dtypes[key]
+        ):
+            _arr = (
+                _arr.astype(self.dtypes[key])
+                if PANDAS_3 and isinstance(_arr, pd.Series)
+                else _arr.astype(self.dtypes[key], copy=False)
+            )
 
         if self.convert is not None and use_convert:
             _arr = _select_convert(key, self.convert, _arr)
@@ -256,7 +269,11 @@ class MapObsView:
     def df(self):
         if self.attr != "obs":
             return None
-        return pd.DataFrame(self.to_dict(use_convert=False), index=self.obs_names)
+        data = {
+            k: v.array if isinstance(v, pd.Series) else v
+            for k, v in self.to_dict(use_convert=False).items()
+        }
+        return pd.DataFrame(data, index=self.obs_names)
 
     def __repr__(self) -> str:
         descr = f"View of {self.attr} with keys: {str(self.keys())[1:-1]}"
@@ -568,7 +585,13 @@ class AnnCollectionView(_ConcatViewMixin, _IterateViewMixin):
         obs = (
             None
             if self.obs is None
-            else pd.DataFrame(self.obs.to_dict(use_convert=False))
+            else pd.DataFrame(
+                {
+                    k: v.array if isinstance(v, pd.Series) else v
+                    for k, v in self.obs.to_dict(use_convert=False).items()
+                },
+                index=self.obs_names,
+            )
         )
 
         if ignore_X:
@@ -938,7 +961,7 @@ class AnnCollection(_ConcatViewMixin, _IterateViewMixin):
         obs = self.obs.copy()
         if "obs" in self._view_attrs_keys and concat_view.obs is not None:
             for key, value in concat_view.obs.to_dict(use_convert=False).items():
-                obs[key] = value
+                obs[key] = value.array if isinstance(value, pd.Series) else value
 
         adata = AnnData(X=None, obs=obs, obsm=obsm, shape=self.shape)
         adata.obs_names = self.obs_names

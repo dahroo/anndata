@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import numpy as np
+import pandas as pd
 import pytest
 from scipy.sparse import csr_matrix
 from sklearn.preprocessing import LabelEncoder
@@ -107,3 +108,109 @@ def test_convert(adatas: tuple[AnnData, AnnData]) -> None:
     convert = dict(obs={"a_test": le.transform})
     dat.convert = convert
     np.testing.assert_array_equal(dat[:].obs["a_test"], le.transform(obs_no_convert))
+
+
+@pytest.mark.parametrize("harmonize_dtypes", [False, True], ids=["raw", "harmonize"])
+def test_obs_series_merge(*, harmonize_dtypes: bool) -> None:
+    """Regression test for https://github.com/scverse/anndata/issues/1352."""
+    adata1 = ad.AnnData(
+        X=np.arange(4.0).reshape(2, 2),
+        obs=pd.DataFrame(
+            {
+                "cat_same": pd.Categorical(["a", "b"], categories=["a", "b"]),
+                "cat_diff": pd.Categorical(["a", "b"]),
+                "cat_ord_same": pd.Categorical(
+                    ["low", "high"], categories=["low", "high"], ordered=True
+                ),
+                "nullable_int": pd.array([1, pd.NA], dtype="Int64"),
+                "num": [10, 20],
+            },
+            index=["c1", "c2"],
+        ),
+    )
+    adata2 = ad.AnnData(
+        X=np.arange(4.0, 8.0).reshape(2, 2),
+        obs=pd.DataFrame(
+            {
+                "cat_same": pd.Categorical(["a", "b"], categories=["a", "b"]),
+                "cat_diff": pd.Categorical(["b", "c"]),
+                "cat_ord_same": pd.Categorical(
+                    ["high", "low"], categories=["low", "high"], ordered=True
+                ),
+                "nullable_int": pd.array([3, 4], dtype="Int64"),
+                "num": [30, 40],
+            },
+            # Repeated obs_names across objects to exercise index_unique + df/to_adata
+            index=["c1", "c2"],
+        ),
+    )
+
+    dat = AnnCollection(
+        [adata1, adata2],
+        join_obs=None,
+        join_obsm=None,
+        join_vars=None,
+        index_unique="_",
+        harmonize_dtypes=harmonize_dtypes,
+    )
+
+    # Single-object, multi-object sorted, and multi-object unsorted selections
+    for key, expected_vals in [
+        ("cat_same", ["a", "a"]),
+        ("cat_diff", ["b", "a"]),
+        ("cat_ord_same", ["high", "low"]),
+        ("nullable_int", [3, 1]),
+        ("num", [30, 10]),
+    ]:
+        single = dat[[0]].obs[key]
+        multi = dat[[0, 2]].obs[key]
+        reversed_sel = dat[[2, 0]].obs[key]
+        assert isinstance(single, pd.Series)
+        assert isinstance(multi, pd.Series)
+        assert isinstance(reversed_sel, pd.Series)
+        assert isinstance(multi.dtype, pd.CategoricalDtype) == key.startswith("cat_")
+        assert reversed_sel.dtype == multi.dtype
+        assert reversed_sel.tolist() == expected_vals
+
+    assert dat[[0, 2]].obs["cat_diff"].cat.categories.tolist() == ["a", "b", "c"]
+    assert dat[[0, 2]].obs["cat_ord_same"].cat.ordered
+    assert dat[[0, 2]].obs["nullable_int"].dtype == pd.Int64Dtype()
+
+    # DataFrame / to_adata conversion must align by position rather than stale indices
+    df_rev = dat[[2, 0]].obs.df
+    assert isinstance(df_rev, pd.DataFrame)
+    assert df_rev.index.tolist() == ["c1_1", "c1_0"]
+    assert df_rev["cat_diff"].tolist() == ["b", "a"]
+
+    to_ad_view = dat[[2, 0]].to_adata(ignore_X=True, ignore_layers=True)
+    assert to_ad_view.obs["cat_diff"].tolist() == ["b", "a"]
+    to_ad_full = dat.to_adata()
+    assert to_ad_full.obs["cat_diff"].tolist() == ["a", "b", "b", "c"]
+    assert isinstance(to_ad_full.obs["cat_diff"].dtype, pd.CategoricalDtype)
+
+
+def test_concat_arrays_series_edge_cases() -> None:
+    from anndata._core.merge import concat_arrays
+
+    rxers = [lambda x, fill_value=None, axis=None: x] * 2
+
+    # Empty + non-empty categorical Series preserves unified categories
+    s_empty = pd.Series(pd.Categorical([], categories=["a", "b"]))
+    s_full = pd.Series(pd.Categorical(["b"], categories=["b", "c"]))
+    res_cat = concat_arrays([s_empty, s_full], rxers)
+    assert isinstance(res_cat, pd.Series)
+    assert isinstance(res_cat.dtype, pd.CategoricalDtype)
+    assert res_cat.cat.categories.tolist() == ["a", "b", "c"]
+    assert res_cat.tolist() == ["b"]
+
+    # Ordered categoricals with differing categories fall back to object Series
+    s_ord1 = pd.Series(pd.Categorical(["a", "b"], categories=["a", "b"], ordered=True))
+    s_ord2 = pd.Series(pd.Categorical(["b", "c"], categories=["b", "c"], ordered=True))
+    res_ord = concat_arrays([s_ord1, s_ord2], rxers, index=pd.Index(list("wxyz")))
+    assert isinstance(res_ord, pd.Series)
+    assert res_ord.dtype == object
+    assert res_ord.index.tolist() == ["w", "x", "y", "z"]
+
+    # Mixing Series and ndarray fails explicitly
+    with pytest.raises(NotImplementedError, match=r"Cannot concatenate a Series"):
+        concat_arrays([s_ord1, np.array(["x", "y"])], rxers)
